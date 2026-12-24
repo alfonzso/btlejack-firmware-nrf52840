@@ -20,6 +20,7 @@
 #include "app_usbd_cdc_acm.h"
 #include "app_usbd_serial_num.h"
 
+#include "nrf_gpio.h"
 #include "radio_sniff.h"
 
 #define CDC_ACM_COMM_INTERFACE  0
@@ -39,7 +40,9 @@
 #define OP_SCAN_AA        0x03
 
 #define OP_DEBUG          0x0E  /* diagnostic: AA recovery on the advertising channels */
+#define OP_DEBUG_RAW      0x0D  /* diagnostic: stream raw 10-byte captures on ch37 */
 #define N_ACCESS_ADDRESS  0x00
+#define N_RAW             0x0D  /* notification: [channel][rssi][10 raw bytes] */
 
 #ifndef USBD_POWER_DETECTION
 #define USBD_POWER_DETECTION true
@@ -193,12 +196,25 @@ static bool    g_scanning;
 static uint8_t g_channel;
 static uint32_t g_pktcount;
 static bool    g_diag_adv;   /* true: advertising channels only (37/38/39) */
+static bool    g_raw_dump;   /* true: stream every raw capture on a fixed channel */
+static uint32_t g_raw_sent;
 
 static void scan_start(bool diag_adv)
 {
     s_n_aa = 0;
     g_diag_adv = diag_adv;
+    g_raw_dump = false;
     g_channel = diag_adv ? 37 : 0;
+    g_pktcount = 0;
+    radio_btlejack_sniff_aa(g_channel);
+    g_scanning = true;
+}
+
+static void scan_start_raw(void)
+{
+    g_raw_dump = true;
+    g_raw_sent = 0;
+    g_channel = 37;      /* advertising channel: AA is known (0x8E89BED6) */
     g_pktcount = 0;
     radio_btlejack_sniff_aa(g_channel);
     g_scanning = true;
@@ -211,6 +227,25 @@ static void scan_poll(void)
     if (!radio_btlejack_poll(raw, &rssi)) return;
 
     g_pktcount++;
+
+    if (g_raw_dump)
+    {
+        if (g_raw_sent < 400)
+        {
+            uint8_t buf[12];
+            buf[0] = g_channel;
+            buf[1] = rssi;
+            for (int i = 0; i < 10; i++) buf[2 + i] = raw[i];
+            send_packet(N_RAW, buf, 12, F_NOTIFICATION);
+            g_raw_sent++;
+        }
+        else
+        {
+            g_scanning = false;
+            radio_sniff_disable();
+        }
+        return;
+    }
 
     uint8_t pdu[2] = { raw[4], raw[5] };
     dewhiten(pdu, 2, g_channel);
@@ -272,6 +307,10 @@ static void handle_command(uint8_t op, const uint8_t * data, uint16_t len, uint8
             send_packet(OP_DEBUG, NULL, 0, F_RESP);
             scan_start(true);
             break;
+        case OP_DEBUG_RAW: /* diagnostic: stream raw 10-byte captures on ch37 */
+            send_packet(OP_DEBUG_RAW, NULL, 0, F_RESP);
+            scan_start_raw();
+            break;
         default:
             break;
     }
@@ -282,12 +321,20 @@ static uint8_t  m_frame[5 + 272];
 static uint16_t m_flen;
 
 /* Software DFU: if the ASCII token "dfu" arrives (outside the frame format),
- * reboot into the bootloader so no physical button press is needed. */
+ * reboot into the bootloader so no physical button press is needed.
+ *
+ * The factory nRF52840-dongle bootloader does NOT honour the GPREGRET enter
+ * method, only PINRESET and BUTTON_PIN. So we self-trigger a pin reset by
+ * driving the dedicated RESET line (P0.18) low -- exactly what pressing the
+ * dongle's reset button does. The bootloader then enters DFU. */
+#define RESET_PIN 18  /* nRF52840 dedicated nRESET, wired to the dongle button */
 static void enter_bootloader(void)
 {
     radio_sniff_disable();
-    NRF_POWER->GPREGRET = 0xB1; /* Nordic bootloader: request DFU */
-    NVIC_SystemReset();
+    NRF_POWER->GPREGRET = 0xB1;        /* harmless fallback */
+    nrf_gpio_cfg_output(RESET_PIN);
+    nrf_gpio_pin_clear(RESET_PIN);     /* pull RESET low -> pin reset -> DFU */
+    NVIC_SystemReset();                /* fallback if the line is not reset-mapped */
 }
 static void check_dfu_token(uint8_t b)
 {
