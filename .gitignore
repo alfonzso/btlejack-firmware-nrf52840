@@ -3,3 +3,4 @@ app/armgcc/_build/
 *.zip
 *.hex
 *.bin
+/sdk
