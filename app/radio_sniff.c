@@ -188,3 +188,54 @@ bool radio_sniff_receive_raw(uint8_t out[10], uint8_t * p_rssi, uint32_t timeout
     NRF_RADIO->TASKS_START = 1;
     return true;
 }
+
+/* === btlejack SNIFF_AA: a radio_set_sniff() pontos masa (BASE0=0,
+ * PREFIX0=0xAA, PCNF1=0x00010A0A, CRC ki, feherites ki), folyamatos vetel. === */
+static uint8_t s_aa_buffer[10];
+
+void radio_btlejack_sniff_aa(uint8_t channel)
+{
+    radio_sniff_disable();
+
+    NRF_CLOCK->EVENTS_HFCLKSTARTED = 0;
+    NRF_CLOCK->TASKS_HFCLKSTART = 1;
+    while (NRF_CLOCK->EVENTS_HFCLKSTARTED == 0) {}
+
+    NRF_RADIO->TXPOWER   = (RADIO_TXPOWER_TXPOWER_0dBm << RADIO_TXPOWER_TXPOWER_Pos);
+    NRF_RADIO->TXADDRESS = 0;
+    NRF_RADIO->RXADDRESSES = 1;
+    NRF_RADIO->FREQUENCY = channel_to_frequency(channel) - 2400;
+    NRF_RADIO->MODE = (RADIO_MODE_MODE_Ble_1Mbit << RADIO_MODE_MODE_Pos);
+
+    NRF_RADIO->BASE0   = 0x00000000;
+    NRF_RADIO->PREFIX0 = 0xAA;        /* preambulum mint al-cim */
+    NRF_RADIO->PCNF0   = 0x00000000;  /* LFLEN=0, S0LEN=0, S1LEN=0 */
+    NRF_RADIO->PCNF1   = 0x00010A0A;  /* STATLEN=10, MAXLEN=10, BALEN=1, little, WHITEEN=0 */
+
+    NRF_RADIO->CRCCNF  = 0x0;         /* CRC kikapcsolva */
+    NRF_RADIO->CRCINIT = 0xFFFF;
+    NRF_RADIO->CRCPOLY = 0x11021;
+
+    NRF_RADIO->PACKETPTR = (uint32_t)s_aa_buffer;
+    NRF_RADIO->SHORTS = RADIO_SHORTS_ADDRESS_RSSISTART_Msk;
+
+    NRF_RADIO->EVENTS_READY = 0;
+    NRF_RADIO->TASKS_RXEN = 1;
+    while (NRF_RADIO->EVENTS_READY == 0) {}
+
+    NRF_RADIO->EVENTS_END = 0;
+    NRF_RADIO->TASKS_START = 1;
+}
+
+bool radio_btlejack_poll(uint8_t out[10], uint8_t * p_rssi)
+{
+    if (NRF_RADIO->EVENTS_END == 0)
+    {
+        return false;
+    }
+    NRF_RADIO->EVENTS_END = 0;
+    *p_rssi = nrf_radio_rssi_sample_get();
+    memcpy(out, s_aa_buffer, 10);
+    NRF_RADIO->TASKS_START = 1; /* folyamatos vetel */
+    return true;
+}

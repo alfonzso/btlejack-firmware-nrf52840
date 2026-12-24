@@ -38,3 +38,11 @@ void radio_sniff_configure_btlejack_raw(uint8_t channel, uint32_t base, uint8_t 
 bool radio_sniff_receive_raw(uint8_t out[10], uint8_t * p_rssi, uint32_t timeout_us);
 
 #endif
+
+/* --- btlejack access-address kereses (SNIFF_AA fazis) --- */
+/* A radio_set_sniff() pontos masa: beallitja a radiot egy adott (adat)csatornara
+ * promiszkuusz vetelre. Utana radio_btlejack_poll()-lal kell olvasni. */
+void radio_btlejack_sniff_aa(uint8_t channel);
+/* Nem-blokkolo: ha van uj "talalat" (EVENTS_END), kimasol 10 nyers bajtot es az
+ * RSSI-t, ujrainditja a vetelt, true-val ter vissza. Kulonben azonnal false. */
+bool radio_btlejack_poll(uint8_t out[10], uint8_t * p_rssi);
