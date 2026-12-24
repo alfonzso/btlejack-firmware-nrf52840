@@ -32,6 +32,11 @@ static uint8_t s_aa_buffer[10];
 
 void radio_btlejack_sniff_aa(uint8_t channel)
 {
+    radio_btlejack_sniff_aa_ex(channel, 0x00000000);
+}
+
+void radio_btlejack_sniff_aa_ex(uint8_t channel, uint32_t base0)
+{
     radio_sniff_disable();
 
     NRF_CLOCK->EVENTS_HFCLKSTARTED = 0;
@@ -44,7 +49,7 @@ void radio_btlejack_sniff_aa(uint8_t channel)
     NRF_RADIO->FREQUENCY = channel_to_frequency(channel) - 2400;
     NRF_RADIO->MODE = (RADIO_MODE_MODE_Ble_1Mbit << RADIO_MODE_MODE_Pos);
 
-    NRF_RADIO->BASE0   = 0x00000000;
+    NRF_RADIO->BASE0   = base0;
     NRF_RADIO->PREFIX0 = 0xAA;        /* preamble as pseudo-address */
     NRF_RADIO->PCNF0   = 0x00000000;  /* LFLEN=0, S0LEN=0, S1LEN=0 */
     NRF_RADIO->PCNF1   = 0x00010A0A;  /* STATLEN=10, MAXLEN=10, BALEN=1, little, WHITEEN=0 */

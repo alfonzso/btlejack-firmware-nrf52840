@@ -210,13 +210,13 @@ static void scan_start(bool diag_adv)
     g_scanning = true;
 }
 
-static void scan_start_raw(void)
+static void scan_start_raw(uint8_t channel, uint32_t base0)
 {
     g_raw_dump = true;
     g_raw_sent = 0;
-    g_channel = 37;      /* advertising channel: AA is known (0x8E89BED6) */
+    g_channel = channel;
     g_pktcount = 0;
-    radio_btlejack_sniff_aa(g_channel);
+    radio_btlejack_sniff_aa_ex(g_channel, base0);
     g_scanning = true;
 }
 
@@ -307,10 +307,16 @@ static void handle_command(uint8_t op, const uint8_t * data, uint16_t len, uint8
             send_packet(OP_DEBUG, NULL, 0, F_RESP);
             scan_start(true);
             break;
-        case OP_DEBUG_RAW: /* diagnostic: stream raw 10-byte captures on ch37 */
+        case OP_DEBUG_RAW: /* diagnostic: stream raw 10-byte captures.
+                            * payload[0]=channel (default 37),
+                            * payload[1]=base variant (0: BASE0=0, else 0xAA000000) */
+        {
+            uint8_t ch  = (len >= 1) ? data[0] : 37;
+            uint32_t b0 = (len >= 2 && data[1]) ? 0xAA000000u : 0x00000000u;
             send_packet(OP_DEBUG_RAW, NULL, 0, F_RESP);
-            scan_start_raw();
+            scan_start_raw(ch, b0);
             break;
+        }
         default:
             break;
     }
@@ -325,16 +331,18 @@ static uint16_t m_flen;
  *
  * The factory nRF52840-dongle bootloader does NOT honour the GPREGRET enter
  * method, only PINRESET and BUTTON_PIN. So we self-trigger a pin reset by
- * driving the dedicated RESET line (P0.18) low -- exactly what pressing the
+ * driving the dedicated RESET line (P0.19) low -- exactly what pressing the
  * dongle's reset button does. The bootloader then enters DFU. */
-#define RESET_PIN 18  /* nRF52840 dedicated nRESET, wired to the dongle button */
+/* PCA10059 BSP_SELF_PINRESET_PIN = P0.19: the GPIO wired to the dongle's
+ * RESET line. Driving it low triggers a true pin reset, which the factory
+ * bootloader's PINRESET enter method turns into DFU. */
+#define RESET_PIN NRF_GPIO_PIN_MAP(0, 19)
 static void enter_bootloader(void)
 {
     radio_sniff_disable();
-    NRF_POWER->GPREGRET = 0xB1;        /* harmless fallback */
     nrf_gpio_cfg_output(RESET_PIN);
     nrf_gpio_pin_clear(RESET_PIN);     /* pull RESET low -> pin reset -> DFU */
-    NVIC_SystemReset();                /* fallback if the line is not reset-mapped */
+    for (;;) { __NOP(); }              /* wait for the pin reset to fire */
 }
 static void check_dfu_token(uint8_t b)
 {
