@@ -4,3 +4,4 @@ app/armgcc/_build/
 *.hex
 *.bin
 /sdk
+docs/session-notes.md
