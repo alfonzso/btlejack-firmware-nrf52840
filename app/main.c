@@ -38,6 +38,7 @@
 #define OP_RESET          0x02
 #define OP_SCAN_AA        0x03
 
+#define OP_DEBUG          0x0E  /* diagnosztika: AA-kereses a hirdetesi csatornakon */
 #define N_ACCESS_ADDRESS  0x00
 
 #ifndef USBD_POWER_DETECTION
@@ -191,11 +192,13 @@ static int seen_aa(uint32_t aa)
 static bool    g_scanning;
 static uint8_t g_channel;
 static uint32_t g_pktcount;
+static bool    g_diag_adv;   /* true: csak a hirdetesi csatornak (37/38/39) */
 
-static void scan_start(void)
+static void scan_start(bool diag_adv)
 {
     s_n_aa = 0;
-    g_channel = 0;
+    g_diag_adv = diag_adv;
+    g_channel = diag_adv ? 37 : 0;
     g_pktcount = 0;
     radio_btlejack_sniff_aa(g_channel);
     g_scanning = true;
@@ -233,7 +236,10 @@ static void scan_poll(void)
 
     if (g_pktcount > 100)
     {
-        g_channel = (g_channel + 1) % 37;
+        if (g_diag_adv)
+            g_channel = (g_channel == 39) ? 37 : (g_channel + 1); /* 37->38->39 */
+        else
+            g_channel = (g_channel + 1) % 37;
         radio_btlejack_sniff_aa(g_channel);
         g_pktcount = 0;
     }
@@ -260,7 +266,11 @@ static void handle_command(uint8_t op, const uint8_t * data, uint16_t len, uint8
             break;
         case OP_SCAN_AA:
             send_packet(OP_SCAN_AA, NULL, 0, F_RESP);
-            scan_start();
+            scan_start(false);
+            break;
+        case OP_DEBUG: /* diagnosztika: AA-kereses a hirdetesi csatornakon */
+            send_packet(OP_DEBUG, NULL, 0, F_RESP);
+            scan_start(true);
             break;
         default:
             break;
@@ -271,8 +281,25 @@ static void handle_command(uint8_t op, const uint8_t * data, uint16_t len, uint8
 static uint8_t  m_frame[5 + 272];
 static uint16_t m_flen;
 
+/* Szoftveres DFU: ha a "dfu" ASCII token erkezik (keretformatumon kivul),
+ * ujrainditunk a bootloaderbe, igy nem kell a fizikai gombot nyomni. */
+static void enter_bootloader(void)
+{
+    radio_sniff_disable();
+    NRF_POWER->GPREGRET = 0xB1; /* Nordic bootloader: DFU keres */
+    NVIC_SystemReset();
+}
+static void check_dfu_token(uint8_t b)
+{
+    static const char tok[] = "dfu";
+    static uint8_t pos;
+    if (b == (uint8_t)tok[pos]) { pos++; if (tok[pos] == 0) enter_bootloader(); }
+    else pos = (b == (uint8_t)tok[0]) ? 1 : 0;
+}
+
 static void frame_feed(uint8_t b)
 {
+    check_dfu_token(b);
     if (m_flen == 0 && b != PREAMBLE) return; /* szinkronizalas a 0xBC-re */
     if (m_flen < sizeof(m_frame)) m_frame[m_flen++] = b;
 
