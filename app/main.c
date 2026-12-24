@@ -1,12 +1,12 @@
-/* btlejack-kompatibilis firmware nRF52840 USB dongle-ra (Nordic SDK, USB CDC).
+/* btlejack-compatible firmware for the nRF52840 USB dongle (Nordic SDK, USB CDC).
  *
- * A btlejack soros protokollt beszeli, igy a hivatalos btlejack eszkozzel
- * hasznalhato: `btlejack -d /dev/ttyACM0 -s`. Jelenleg a VERSION, RESET es
- * SCAN_AA (access-address kereses) parancsokat valositja meg; a tovabbi
- * fazisok (CRCInit, csatornaterkep, kovetes) kovetkeznek.
+ * Speaks the btlejack serial protocol, so it works with the official btlejack
+ * tool: `btlejack -d /dev/ttyACM0 -s`. It currently implements the VERSION,
+ * RESET and SCAN_AA (access-address recovery) commands; the later phases
+ * (CRCInit, channel map, connection following) are next.
  *
- * A protokoll es az algoritmus a virtualabs/btlejack(-firmware-nrf52)
- * projektekbol szarmazik (MIT). */
+ * The protocol and algorithm are derived from the virtualabs/btlejack(-firmware-nrf52)
+ * projects (MIT). */
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -28,7 +28,7 @@
 #define CDC_ACM_DATA_EPIN       NRF_DRV_USBD_EPIN1
 #define CDC_ACM_DATA_EPOUT      NRF_DRV_USBD_EPOUT1
 
-/* --- btlejack protokoll konstansok --- */
+/* --- btlejack protocol constants --- */
 #define PREAMBLE          0xBC
 #define F_CMD             0x01
 #define F_RESP            0x02
@@ -38,7 +38,7 @@
 #define OP_RESET          0x02
 #define OP_SCAN_AA        0x03
 
-#define OP_DEBUG          0x0E  /* diagnosztika: AA-kereses a hirdetesi csatornakon */
+#define OP_DEBUG          0x0E  /* diagnostic: AA recovery on the advertising channels */
 #define N_ACCESS_ADDRESS  0x00
 
 #ifndef USBD_POWER_DETECTION
@@ -60,7 +60,7 @@ APP_USBD_CDC_ACM_GLOBAL_DEF(m_app_cdc_acm,
                              CDC_ACM_DATA_EPOUT,
                              APP_USBD_CDC_COMM_PROTOCOL_AT_V250);
 
-/* --- USB RX gyuru (a CDC handlerbol toltjuk, a fociklus uriti) --- */
+/* --- USB RX ring (filled from the CDC handler, drained by the main loop) --- */
 #define RXRING 512
 static uint8_t         m_rx_byte[1];
 static volatile uint8_t g_rx[RXRING];
@@ -80,7 +80,7 @@ static bool rx_pop(uint8_t * b)
     return true;
 }
 
-/* --- binaris, blokkolo USB kuldes --- */
+/* --- binary, blocking USB write --- */
 static void usb_write_raw(const uint8_t * p, size_t len)
 {
     while (len > 0)
@@ -100,7 +100,7 @@ static void usb_write_raw(const uint8_t * p, size_t len)
     }
 }
 
-/* btlejack keret: [0xBC][op|flags<<4][len_l][len_h][data...][crc] */
+/* btlejack frame: [0xBC][op|flags<<4][len_l][len_h][data...][crc] */
 static void send_packet(uint8_t op, const uint8_t * data, uint16_t len, uint8_t flags)
 {
     uint8_t frame[5 + 272];
@@ -128,7 +128,7 @@ static void notify_access_address(uint32_t aa, uint8_t channel, uint8_t rssi)
     send_packet(N_ACCESS_ADDRESS, buf, 6, F_NOTIFICATION);
 }
 
-/* --- dewhitening (helpers.cpp pontos masa) --- */
+/* --- dewhitening (exact port of helpers.cpp) --- */
 static uint8_t swap_bits(uint8_t b)
 {
     uint8_t o = 0;
@@ -150,7 +150,7 @@ static void dewhiten(uint8_t * data, int len, int channel)
     }
 }
 
-/* --- seen_aa: jelolt hozzaferesi cimek szamlaloja (sequence/main.cpp masa) --- */
+/* --- seen_aa: candidate access-address counter (port of sequence/main.cpp) --- */
 #define MAX_QUEUE_LEN 1024
 static uint32_t s_cand_aa[MAX_QUEUE_LEN];
 static uint8_t  s_count_aa[MAX_QUEUE_LEN];
@@ -173,7 +173,7 @@ static int seen_aa(uint32_t aa)
         s_n_aa++;
         return 1;
     }
-    /* tele: feldobjuk a feleet (a legkevesbe latottakat dobjuk) */
+    /* full: drop the half that was seen least often */
     for (int i = 0; i < s_n_aa - 1; i++)
         for (int j = i + 1; j < s_n_aa; j++)
             if (s_count_aa[i] < s_count_aa[j])
@@ -188,11 +188,11 @@ static int seen_aa(uint32_t aa)
     return 1;
 }
 
-/* --- SCAN_AA allapot --- */
+/* --- SCAN_AA state --- */
 static bool    g_scanning;
 static uint8_t g_channel;
 static uint32_t g_pktcount;
-static bool    g_diag_adv;   /* true: csak a hirdetesi csatornak (37/38/39) */
+static bool    g_diag_adv;   /* true: advertising channels only (37/38/39) */
 
 static void scan_start(bool diag_adv)
 {
@@ -204,7 +204,7 @@ static void scan_start(bool diag_adv)
     g_scanning = true;
 }
 
-/* A btlejack RADIO_IRQHandler SNIFF_AA aganak pontos logikaja. */
+/* Exact logic of the SNIFF_AA branch of btlejack's RADIO_IRQHandler. */
 static void scan_poll(void)
 {
     uint8_t raw[10], rssi;
@@ -237,7 +237,7 @@ static void scan_poll(void)
     if (g_pktcount > 100)
     {
         if (g_diag_adv)
-            g_channel = (g_channel == 39) ? 37 : (g_channel + 1); /* 37->38->39 */
+            g_channel = (g_channel == 39) ? 37 : (g_channel + 1); /* 37 -> 38 -> 39 */
         else
             g_channel = (g_channel + 1) % 37;
         radio_btlejack_sniff_aa(g_channel);
@@ -245,7 +245,7 @@ static void scan_poll(void)
     }
 }
 
-/* --- parancskezeles --- */
+/* --- command handling --- */
 static void handle_command(uint8_t op, const uint8_t * data, uint16_t len, uint8_t flags)
 {
     (void)data; (void)len;
@@ -268,7 +268,7 @@ static void handle_command(uint8_t op, const uint8_t * data, uint16_t len, uint8
             send_packet(OP_SCAN_AA, NULL, 0, F_RESP);
             scan_start(false);
             break;
-        case OP_DEBUG: /* diagnosztika: AA-kereses a hirdetesi csatornakon */
+        case OP_DEBUG: /* diagnostic: AA recovery on the advertising channels */
             send_packet(OP_DEBUG, NULL, 0, F_RESP);
             scan_start(true);
             break;
@@ -277,16 +277,16 @@ static void handle_command(uint8_t op, const uint8_t * data, uint16_t len, uint8
     }
 }
 
-/* --- keret-osszerako (link.cpp readPacket logikaja) --- */
+/* --- frame assembler (link.cpp readPacket logic) --- */
 static uint8_t  m_frame[5 + 272];
 static uint16_t m_flen;
 
-/* Szoftveres DFU: ha a "dfu" ASCII token erkezik (keretformatumon kivul),
- * ujrainditunk a bootloaderbe, igy nem kell a fizikai gombot nyomni. */
+/* Software DFU: if the ASCII token "dfu" arrives (outside the frame format),
+ * reboot into the bootloader so no physical button press is needed. */
 static void enter_bootloader(void)
 {
     radio_sniff_disable();
-    NRF_POWER->GPREGRET = 0xB1; /* Nordic bootloader: DFU keres */
+    NRF_POWER->GPREGRET = 0xB1; /* Nordic bootloader: request DFU */
     NVIC_SystemReset();
 }
 static void check_dfu_token(uint8_t b)
@@ -300,7 +300,7 @@ static void check_dfu_token(uint8_t b)
 static void frame_feed(uint8_t b)
 {
     check_dfu_token(b);
-    if (m_flen == 0 && b != PREAMBLE) return; /* szinkronizalas a 0xBC-re */
+    if (m_flen == 0 && b != PREAMBLE) return; /* sync on 0xBC */
     if (m_flen < sizeof(m_frame)) m_frame[m_flen++] = b;
 
     if (m_flen >= 5)
