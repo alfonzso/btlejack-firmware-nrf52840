@@ -378,24 +378,6 @@ def recover_chm_and_counter(
     return chm, None, None
 
 
-def decode_hippo_frame(val: bytes, scale: float):
-    if len(val) == 13 and val[:4] == b"\x55\xaa\x8a\x08":
-        if (sum(val[2:-1]) & 0xFF) == val[-1]:
-            minutes, index, raw_a, raw_b = struct.unpack("<4H", val[4:12])
-            electric = raw_b / 100.0
-            raw_mmol = scale * electric
-            return {
-                "index": index,
-                "minutes": minutes,
-                "raw_a": raw_a,
-                "raw_b": raw_b,
-                "electric": round(electric, 2),
-                "raw_mmol_l": round(raw_mmol, 2),
-                "raw_mg_dl": round(raw_mmol * 18.0),
-            }
-    return None
-
-
 def main():
     ap = argparse.ArgumentParser(description="Passive BLE 2M PHY + CSA #2 follower")
     ap.add_argument("--device", default="/dev/ttyACM0", help="Dongle CDC serial port")
@@ -408,13 +390,7 @@ def main():
         help="Optional 16-bit upper AA prefix filter during auto-scan (e.g. 0x5065)",
     )
     ap.add_argument("--interval-ms", type=float, help="Known connection interval in ms (e.g. 67.5)")
-    ap.add_argument(
-        "--hippo-scale",
-        type=float,
-        default=0.72,
-        help="Unfiltered linear scale for raw_mmol_l estimate (default: 0.72)",
-    )
-    ap.add_argument("--jsonl", help="Append decoded readings as JSONL to this file")
+    ap.add_argument("--jsonl", help="Append decoded ATT packets as JSONL to this file")
     ap.add_argument("--duration", type=float, default=0.0, help="Stop after N seconds (0 = forever)")
     ap.add_argument("--verbose", action="store_true", help="Print sync heartbeats and LL controls")
     args = ap.parse_args()
@@ -547,20 +523,11 @@ def main():
                                 val = att[3:]
                                 arrow = "S->M" if is_slave else "M->S"
                                 op_name = ATT_NAMES.get(att_op, f"0x{att_op:02x}")
-                                hippo = decode_hippo_frame(val, args.hippo_scale) if att_op == 0x1B else None
-                                if hippo:
-                                    print(
-                                        f"[{iso}] HIPPO index={hippo['index']} min={hippo['minutes']} "
-                                        f"A={hippo['raw_a']} B={hippo['raw_b']} electric={hippo['electric']:.2f} "
-                                        f"(raw~{hippo['raw_mmol_l']:.1f} mmol/L, rssi=-{rssi} dBm)",
-                                        flush=True,
-                                    )
-                                else:
-                                    print(
-                                        f"[{iso}] ATT {arrow} {op_name} handle=0x{handle:04x} "
-                                        f"rssi=-{rssi} val={val.hex(' ')}",
-                                        flush=True,
-                                    )
+                                print(
+                                    f"[{iso}] ATT {arrow} {op_name} handle=0x{handle:04x} "
+                                    f"rssi=-{rssi} val={val.hex(' ')}",
+                                    flush=True,
+                                )
                                 if args.jsonl:
                                     rec = {
                                         "time": iso,
@@ -573,8 +540,6 @@ def main():
                                         "handle": f"0x{handle:04x}",
                                         "hex": val.hex(),
                                     }
-                                    if hippo:
-                                        rec["hippo"] = hippo
                                     with open(args.jsonl, "a", encoding="utf-8") as jf:
                                         jf.write(json.dumps(rec) + "\n")
 
