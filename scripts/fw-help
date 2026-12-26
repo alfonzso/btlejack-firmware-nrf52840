@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cat <<'EOF'
+=== btlejack-firmware-nrf52840-dongle dev shell ===
+
+Commands:
+  fw-status             Check SDK, fw.zip, and connected nRF52840 dongle state
+  fw-build [ver]        Compile firmware (arm-none-eabi-gcc) and build app/armgcc/fw.zip
+  fw-flash [--build]    Verify exactly one dongle is present, enter DFU, flash & verify VERSION
+  fw-dfu                Trigger buttonless DFU ('dfu' token on P0.19) on 1915:520f dongle
+  fw-scan               Scan live BLE 2M connections (recovers verified AA + CRCInit)
+  fw-follow [args...]   Follow a live BLE 2M CSA #2 connection (e.g. fw-follow --aa-prefix 0x5065 --verbose)
+  fw-help               Show this message
+
+Guards:
+  - fw-flash / fw-dfu / fw-scan / fw-follow match the dongle by USB VID:PID (1915:521f / 1915:520f)
+    and refuse to run if 0 or >1 Nordic dongles are attached.
+EOF

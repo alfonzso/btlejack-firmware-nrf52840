@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname "$(readlink -f "$0")")/common.sh"
+
+root="$(find_repo_root)"
+sdk="$root/sdk/nRF5_SDK_17.1.0_ddde560"
+if [ ! -d "$sdk" ]; then
+  echo "error: Nordic nRF5 SDK 17.1.0 not found at $sdk" >&2
+  echo "hint : symlink or extract nRF5_SDK_17.1.0_ddde560 under $root/sdk/" >&2
+  exit 1
+fi
+
+app_ver="${1:-1}"
+gcc_dir="$(dirname "$(command -v arm-none-eabi-gcc)")"
+gcc_ver="$(arm-none-eabi-gcc -dumpversion)"
+
+echo "[build] Compiling nrf52840_xxaa (gcc $gcc_ver)..."
+make -C "$root/app/armgcc" \
+  GNU_INSTALL_ROOT="$gcc_dir/" \
+  GNU_VERSION="$gcc_ver" \
+  GNU_PREFIX=arm-none-eabi
+
+hex="$root/app/armgcc/_build/nrf52840_xxaa.hex"
+zip="$root/app/armgcc/fw.zip"
+if [ ! -f "$hex" ]; then
+  echo "error: expected hex output missing: $hex" >&2
+  exit 1
+fi
+
+echo "[build] Packaging DFU zip (application-version=$app_ver)..."
+nrfutil pkg generate \
+  --hw-version 52 \
+  --sd-req 0x00 \
+  --application "$hex" \
+  --application-version "$app_ver" \
+  "$zip"
+echo "[build] Ready: $zip"

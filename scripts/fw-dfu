@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname "$(readlink -f "$0")")/common.sh"
+
+count="$(count_nordic_dongles)"
+if [ "$count" -eq 0 ]; then
+  echo "error: no nRF52840 dongle found on USB" >&2
+  exit 1
+fi
+if [ "$count" -gt 1 ]; then
+  echo "error: multiple Nordic dongles ($count) detected; unplug extras first" >&2
+  exit 1
+fi
+if lsusb | grep -q 'ID 1915:521f'; then
+  echo "[dfu] Dongle is already in DFU bootloader mode (1915:521f)."
+  exit 0
+fi
+if lsusb | grep -q 'ID 1915:522a'; then
+  echo "error: dongle is running Nordic Sniffer (1915:522a), which has no software DFU." >&2
+  echo "action: press the physical RESET button on the dongle (red LED will pulse)." >&2
+  exit 1
+fi
+
+port="$(require_single_cdc_port)"
+echo "[dfu] Sending buttonless 'dfu' token to $port (1915:520f)..."
+python3 -c '
+import os, sys
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_NOCTTY)
+os.write(fd, b"dfu")
+os.close(fd)
+' "$port"
+
+for _ in $(seq 1 25); do
+  if lsusb | grep -q 'ID 1915:521f'; then
+    echo "[dfu] Dongle entered Open DFU Bootloader (1915:521f)."
+    exit 0
+  fi
+  sleep 0.3
+done
+echo "error: timed out waiting for DFU bootloader (1915:521f)" >&2
+exit 1

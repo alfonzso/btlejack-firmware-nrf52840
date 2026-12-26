@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname "$(readlink -f "$0")")/common.sh"
+
+root="$(find_repo_root)"
+echo "=== nRF52840 Dongle Status ==="
+if [ -d "$root/sdk/nRF5_SDK_17.1.0_ddde560" ]; then
+  echo "SDK     : OK ($root/sdk/nRF5_SDK_17.1.0_ddde560)"
+else
+  echo "SDK     : MISSING ($root/sdk/nRF5_SDK_17.1.0_ddde560)"
+fi
+if [ -f "$root/app/armgcc/fw.zip" ]; then
+  echo "Package : $root/app/armgcc/fw.zip ($(stat -c '%y' "$root/app/armgcc/fw.zip" | cut -d. -f1))"
+else
+  echo "Package : not built yet (run fw-build)"
+fi
+
+count="$(count_nordic_dongles)"
+if [ "$count" -eq 0 ]; then
+  echo "Dongle  : NOT FOUND (no 1915:521f / 1915:520f / 1915:522a on USB)"
+  exit 0
+fi
+if [ "$count" -gt 1 ]; then
+  echo "Dongle  : WARNING - $count Nordic dongles connected (fw-flash will refuse until only 1 is plugged in):"
+  lsusb | grep -E 'ID 1915:(521f|520f|522a)\b' || true
+  exit 0
+fi
+
+if lsusb | grep -q 'ID 1915:521f'; then
+  echo "Dongle  : DFU BOOTLOADER (1915:521f) - ready for fw-flash"
+elif lsusb | grep -q 'ID 1915:520f'; then
+  port="$(find_cdc_ports 1915 520f | head -n1)"
+  if [ -n "$port" ]; then
+    perm="no rw (will use setfacl)"
+    [ -r "$port" ] && [ -w "$port" ] && perm="rw OK"
+    echo "Dongle  : CDC FIRMWARE (1915:520f) on $port [$perm] - buttonless DFU supported"
+  else
+    echo "Dongle  : CDC FIRMWARE (1915:520f) - no /dev/ttyACM* node yet"
+  fi
+elif lsusb | grep -q 'ID 1915:522a'; then
+  echo "Dongle  : NORDIC SNIFFER (1915:522a) - press RESET button on dongle to enter DFU"
+fi

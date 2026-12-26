@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+set -euo pipefail
+script_dir="$(dirname "$(readlink -f "$0")")"
+source "$script_dir/common.sh"
+
+root="$(find_repo_root)"
+zip="$root/app/armgcc/fw.zip"
+
+# Guard 1: verify exactly one supported nRF52840 dongle is present BEFORE doing anything.
+count="$(count_nordic_dongles)"
+if [ "$count" -eq 0 ]; then
+  echo "error: no nRF52840 PCA10059 dongle detected on USB; aborting flash." >&2
+  echo "hint : plug in the dongle and check with fw-status." >&2
+  exit 1
+fi
+if [ "$count" -gt 1 ]; then
+  echo "error: $count Nordic dongles detected; refusing to flash ambiguously." >&2
+  lsusb | grep -E 'ID 1915:(521f|520f|522a)\b' >&2 || true
+  exit 1
+fi
+if lsusb | grep -q 'ID 1915:522a'; then
+  echo "error: dongle is running Nordic Sniffer (1915:522a); cannot enter DFU over serial." >&2
+  echo "action: press the RESET button on the dongle until the red LED pulses, then re-run fw-flash." >&2
+  exit 1
+fi
+
+# Guard 2: ensure fw.zip exists (build if missing or if --build was passed).
+if [ "${1:-}" = "--build" ] || [ ! -f "$zip" ]; then
+  "$script_dir/fw-build"
+fi
+
+# Guard 3: enter DFU mode if currently running CDC firmware (1915:520f).
+if ! lsusb | grep -q 'ID 1915:521f'; then
+  "$script_dir/fw-dfu"
+fi
+
+# Guard 4: final check that the exact 1915:521f bootloader is present.
+if ! lsusb | grep -q 'ID 1915:521f'; then
+  echo "error: DFU bootloader (1915:521f) not present; aborting flash." >&2
+  exit 1
+fi
+
+echo "[flash] Programming $zip to nRF52840 DFU bootloader (1915:521f)..."
+if ! nrfutil device program --traits nordicDfu --firmware "$zip" 2>/dev/null; then
+  echo "[flash] Retrying with sudo (USB DFU node permissions)..."
+  sudo env "PATH=$PATH" "HOME=$HOME" nrfutil device program --traits nordicDfu --firmware "$zip"
+fi
+
+echo "[flash] Waiting for CDC firmware (1915:520f) to re-enumerate..."
+port=""
+for _ in $(seq 1 30); do
+  if lsusb | grep -q 'ID 1915:520f'; then
+    port="$(find_cdc_ports 1915 520f | head -n1)"
+    if [ -n "$port" ] && [ -e "$port" ]; then
+      break
+    fi
+  fi
+  sleep 0.3
+done
+
+if [ -z "$port" ]; then
+  echo "warning: flashed, but 1915:520f /dev/ttyACM* did not appear within timeout." >&2
+  exit 1
+fi
+
+ensure_port_rw "$port"
+echo "[flash] Success! Dongle is back on $port (1915:520f)."
+python3 -c '
+import os, sys, termios, time
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_NOCTTY)
+a = termios.tcgetattr(fd)
+a[0] = a[1] = a[3] = 0
+a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+a[4] = a[5] = termios.B115200
+a[6][termios.VMIN] = 0; a[6][termios.VTIME] = 2
+termios.tcsetattr(fd, termios.TCSANOW, a)
+termios.tcflush(fd, termios.TCIOFLUSH)
+os.write(fd, bytes([0xBC, 0x11, 0x00, 0x00, 0x52]))
+time.sleep(0.15)
+r = os.read(fd, 32)
+os.close(fd)
+if len(r) >= 7 and r[0] == 0xBC and r[1] == 0x21:
+    print(f"[flash] Verified firmware VERSION {r[4]}.{r[5]}")
+else:
+    print(f"[flash] warning: unexpected VERSION reply: {r.hex()}", file=sys.stderr)
+' "$port"
